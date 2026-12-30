@@ -1,0 +1,77 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Chatly</title>
+<style>
+:root{--bg:#eef1fb;--card:#fff;--ink:#17213f;--brand:#3b4cdb;--sun:#ffc145}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1430;--card:#181f42;--ink:#eef0ff;color-scheme:dark}}
+*{box-sizing:border-box;margin:0}html,body{height:100%}body{background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif}[hidden]{display:none!important}
+input,button{font:inherit;border-radius:12px;padding:11px 14px;border:1px solid #8884;background:var(--card);color:inherit}
+button{cursor:pointer}.go{background:var(--brand);color:#fff;border:0;font-weight:600}
+#auth{min-height:100%;display:grid;place-content:center;padding:20px;background:var(--brand)}
+#form{background:var(--card);padding:28px;border-radius:24px;display:grid;gap:12px;width:min(360px,90vw);border-top:8px solid var(--sun)}
+#app{height:100%;display:grid;grid-template-columns:300px 1fr}aside,main{display:flex;flex-direction:column;min-height:0;min-width:0;background:var(--card)}main{background:var(--bg)}
+.bar{display:flex;gap:8px;padding:10px;align-items:center;background:var(--card)}.grow{flex:1;min-width:0}
+#people{overflow:auto}#people button{display:block;width:100%;text-align:left;border:0;border-radius:0}#people .on{background:var(--bg);font-weight:600}
+#msgs{flex:1;overflow:auto;padding:16px;display:flex;flex-direction:column;gap:8px}
+.m{max-width:75%;padding:9px 13px;border-radius:18px;background:var(--card);overflow-wrap:anywhere}.me{align-self:flex-end;background:var(--brand);color:#fff}
+.m a{color:inherit;display:block}.m small{display:block;opacity:.7;text-align:right;font-size:11px}
+@media(max-width:700px){#app{grid-template-columns:1fr;grid-template-rows:35% 65%}}
+</style></head><body>
+<section id="auth"><form id="form"><h1>Chatly</h1>
+<input id="name" placeholder="Username (new accounts only)">
+<input id="email" type="email" placeholder="Email" required>
+<input id="pass" type="password" placeholder="Password (6+ characters)" minlength="6" required>
+<button class="go" value="in">Log in</button><button value="up">Create account</button><p id="note" role="alert"></p></form></section>
+<section id="app" hidden><aside><div class="bar"><b class="grow" id="me"></b><button id="out">Log out</button></div><div class="bar"><input id="find" class="grow" placeholder="Search username"></div><div id="people"></div></aside>
+<main><div class="bar"><b id="who">Choose a person to chat with</b></div><div id="msgs"></div>
+<form class="bar" id="send"><input type="file" id="file" style="width:110px"><input id="text" class="grow" placeholder="Message" autocomplete="off"><button class="go" id="btn">Send</button></form></main></section>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+// PASTE YOUR TWO VALUES HERE (Supabase > Project Settings > API)
+const URL_ = 'https://YOUR-PROJECT.supabase.co';
+const KEY = 'YOUR-ANON-PUBLIC-KEY';
+
+const $=id=>document.getElementById(id);
+const db=supabase.createClient(URL_,KEY);
+let me,other,people=[],turn=0;
+
+$('form').onsubmit=async e=>{e.preventDefault();
+const up=e.submitter.value==='up',email=$('email').value,password=$('pass').value,username=$('name').value.trim();
+if(up&&!username)return $('note').textContent='Enter a username to create an account.';
+$('note').textContent='Please wait…';
+const {data,error}=up?await db.auth.signUp({email,password,options:{data:{username}}}):await db.auth.signInWithPassword({email,password});
+if(error)return $('note').textContent=error.message+(up?' (The username may already be taken.)':'');
+if(!data.session)return $('note').textContent='Check your email to confirm, then log in.';
+start(data.session.user)};
+
+async function start(user){me=user;$('auth').hidden=true;$('app').hidden=false;$('note').textContent='';
+await loadPeople();
+db.channel('chat').on('postgres_changes',{event:'INSERT',schema:'public',table:'messages'},async()=>{await loadPeople();load()}).subscribe()}
+
+async function loadPeople(){const {data,error}=await db.from('profiles').select();if(error)return alert(error.message);
+people=data;$('me').textContent=data.find(p=>p.id===me.id)?.username||me.email;list()}
+function list(){$('people').replaceChildren(...people.filter(p=>p.id!==me.id&&p.username.toLowerCase().includes($('find').value.toLowerCase())).map(p=>{
+const b=document.createElement('button');b.textContent=p.username;if(p.id===other?.id)b.className='on';
+b.onclick=()=>{other=p;$('who').textContent=p.username;$('msgs').replaceChildren();list();load()};return b}))}
+
+async function load(){if(!other)return;const t=++turn;
+const {data,error}=await db.from('messages').select().or(`and(sender.eq.${me.id},recipient.eq.${other.id}),and(sender.eq.${other.id},recipient.eq.${me.id})`).order('id',{ascending:false}).limit(100);
+if(error)return alert(error.message);
+const nodes=await Promise.all(data.reverse().map(async m=>{const d=document.createElement('div');d.className='m'+(m.sender===me.id?' me':'');
+if(m.body)d.append(m.body);
+if(m.file_path){const {data:s}=await db.storage.from('files').createSignedUrl(m.file_path,3600);
+if(s){const a=document.createElement('a');a.href=s.signedUrl;a.target='_blank';a.rel='noopener';a.textContent='📎 '+m.file_name;
+if(/\.(png|jpe?g|gif|webp)$/i.test(m.file_name)){const i=new Image();i.src=s.signedUrl;i.style.maxWidth='100%';a.prepend(i)}d.append(a)}}
+const s=document.createElement('small');s.textContent=new Date(m.created_at).toLocaleString([],{dateStyle:'short',timeStyle:'short'});d.append(s);return d}));
+if(t!==turn)return;$('msgs').replaceChildren(...nodes);$('msgs').scrollTop=1e9}
+
+$('send').onsubmit=async e=>{e.preventDefault();const to=other,body=$('text').value.trim(),f=$('file').files[0];
+if(!to)return alert('Choose a person first.');if(!body&&!f)return;
+$('btn').disabled=true;
+try{let file_path=null;
+if(f){file_path=`${me.id}/${to.id}/${crypto.randomUUID()}-${f.name.replace(/[^\w.-]/g,'_')}`;
+const {error}=await db.storage.from('files').upload(file_path,f);if(error)throw error}
+const {error}=await db.from('messages').insert({sender:me.id,recipient:to.id,body,file_path,file_name:f?.name});if(error)throw error;
+$('send').reset();load()}catch(x){alert(x.message)}finally{$('btn').disabled=false}};
+$('find').oninput=list;
+$('out').onclick=async()=>{await db.auth.signOut();location.reload()};
+db.auth.getSession().then(({data})=>data.session&&start(data.session.user));
+</script></body></html>
