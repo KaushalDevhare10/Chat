@@ -6,7 +6,7 @@
 input,button{font:inherit;border-radius:12px;padding:11px 14px;border:1px solid #8884;background:var(--card);color:inherit}
 button{cursor:pointer}.go{background:var(--brand);color:#fff;border:0;font-weight:600}
 #auth{min-height:100%;display:grid;place-content:center;padding:20px;background:var(--brand)}
-#form{background:var(--card);padding:28px;border-radius:24px;display:grid;gap:12px;width:min(360px,90vw);border-top:8px solid var(--sun)}
+#form,#reset{background:var(--card);padding:28px;border-radius:24px;display:grid;gap:12px;width:min(360px,90vw);border-top:8px solid var(--sun)}
 #app{height:100%;display:grid;grid-template-columns:300px 1fr}aside,main{display:flex;flex-direction:column;min-height:0;min-width:0;background:var(--card)}main{background:var(--bg)}
 .bar{display:flex;gap:8px;padding:10px;align-items:center;background:var(--card)}.grow{flex:1;min-width:0}
 #people{overflow:auto}#people button{display:block;width:100%;text-align:left;border:0;border-radius:0}#people .on{background:var(--bg);font-weight:600}
@@ -19,59 +19,135 @@ button{cursor:pointer}.go{background:var(--brand);color:#fff;border:0;font-weigh
 <input id="name" placeholder="Username (new accounts only)">
 <input id="email" type="email" placeholder="Email" required>
 <input id="pass" type="password" placeholder="Password (6+ characters)" minlength="6" required>
-<button class="go" value="in">Log in</button><button value="up">Create account</button><p id="note" role="alert"></p></form></section>
-<section id="app" hidden><aside><div class="bar"><b class="grow" id="me"></b><button id="out">Log out</button></div><div class="bar"><input id="find" class="grow" placeholder="Search username"></div><div id="people"></div></aside>
-<main><div class="bar"><b id="who">Choose a person to chat with</b></div><div id="msgs"></div>
+<button class="go" value="in">Log in</button><button value="up">Create account</button><button type="button" id="forgot">Forgot password?</button><p id="note" role="alert"></p></form>
+<form id="reset" hidden><h2>Set a new password</h2><input id="newpass" type="password" placeholder="New password (6+ characters)" minlength="6" required autocomplete="new-password"><button class="go">Save password</button><p id="rnote" role="alert"></p></form></section>
+<section id="app" hidden><aside><div class="bar"><b class="grow" id="me"></b><button id="out">Log out</button></div><div class="bar"><input id="find" class="grow" placeholder="Search username"></div><div class="bar"><button id="newg" class="grow">+ New group</button></div><div id="people"></div></aside>
+<main><div class="bar"><b class="grow" id="who">Choose a person to chat with</b><button type="button" id="ginfo" hidden>Group</button><button type="button" id="clear" hidden>Delete chat</button></div><div id="msgs"></div>
 <form class="bar" id="send"><input type="file" id="file" style="width:110px"><input id="text" class="grow" placeholder="Message" autocomplete="off"><button class="go" id="btn">Send</button></form></main></section>
+<dialog id="gbox" style="margin:auto;border:0;border-radius:18px;padding:20px;width:min(340px,92vw);background:var(--card);color:var(--ink)"><form id="gform" style="display:grid;gap:10px"><h3 id="gtitle"></h3><input id="gname" placeholder="Group name" maxlength="60" required><div id="gusers" style="max-height:40vh;overflow:auto"></div><button class="go" id="gsave">Save</button><button type="button" id="gdrop"></button><button type="button" id="gclose">Close</button></form></dialog>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script>
 // PASTE YOUR TWO VALUES HERE (Supabase > Project Settings > API)
 const URL_ = 'https://kuoqnnpvdqxnkekeqozq.supabase.co';
-const KEY = 'sb_publishable_UZtudobmhaARQhhg7XoU2w_JDqW2XO6';  
+const KEY = 'sb_publishable_UZtudobmhaARQhhg7XoU2w_JDqW2XO6';
 
+const save=(k,v)=>{try{localStorage.setItem('chatly-'+k,JSON.stringify(v))}catch{}};
+const saved=k=>{try{return JSON.parse(localStorage.getItem('chatly-'+k))}catch{return null}};
 const $=id=>document.getElementById(id);
+const link=new URLSearchParams(location.hash.slice(1)),recovering=link.get('type')==='recovery';
 const db=supabase.createClient(URL_,KEY);
-let me,other,people=[],turn=0;
+let me,other,people=[],groups=[],turn=0,members=[],editing=null;
 
 $('form').onsubmit=async e=>{e.preventDefault();
 const up=e.submitter.value==='up',email=$('email').value,password=$('pass').value,username=$('name').value.trim();
 if(up&&!username)return $('note').textContent='Enter a username to create an account.';
 $('note').textContent='Please wait…';
 const {data,error}=up?await db.auth.signUp({email,password,options:{data:{username}}}):await db.auth.signInWithPassword({email,password});
-if(error)return $('note').textContent=error.message+(up?' (The username may already be taken.)':'');
+if(error)return $('note').textContent=error.message+(up&&/database error/i.test(error.message)?' (The username may already be taken.)':'');
 if(!data.session)return $('note').textContent='Check your email to confirm, then log in.';
 start(data.session.user)};
 
-async function start(user){me=user;$('auth').hidden=true;$('app').hidden=false;$('note').textContent='';
-await loadPeople();
-db.channel('chat').on('postgres_changes',{event:'INSERT',schema:'public',table:'messages'},async()=>{await loadPeople();load()}).subscribe()}
+async function start(user){me=user;save('user',{id:user.id,email:user.email});$('auth').hidden=true;$('app').hidden=false;$('note').textContent='';
+await loadPeople();flush();
+db.channel('chat').on('postgres_changes',{event:'INSERT',schema:'public',table:'messages'},async()=>{await loadPeople();load()}).on('postgres_changes',{event:'DELETE',schema:'public',table:'messages'},()=>load()).subscribe()}
 
-async function loadPeople(){const {data,error}=await db.from('profiles').select();if(error)return alert(error.message);
+async function loadPeople(){let {data,error}=await db.from('profiles').select();
+if(error){data=saved('people');if(!data)return alert(error.message)}else save('people',data);
+const g=await db.from('groups').select().order('name');
+if(g.error)groups=saved('groups'+user_())||[];else{groups=g.data;save('groups'+user_(),groups)}
 people=data;$('me').textContent=data.find(p=>p.id===me.id)?.username||me.email;list()}
-function list(){$('people').replaceChildren(...people.filter(p=>p.id!==me.id&&p.username.toLowerCase().includes($('find').value.toLowerCase())).map(p=>{
+const user_=()=>me.id;
+function open_(c){other=c;$('who').textContent=c.username;$('clear').hidden=false;$('ginfo').hidden=!c.group;$('msgs').replaceChildren();list();load()}
+function close_(){other=null;turn++;$('who').textContent='Choose a person to chat with';$('clear').hidden=$('ginfo').hidden=true;$('msgs').replaceChildren();list()}
+function list(){$('people').replaceChildren(...groups.map(g=>({id:g.id,username:'👥 '+g.name,name:g.name,owner:g.owner,group:true})).concat(people).filter(p=>p.id!==me.id&&p.username.toLowerCase().includes($('find').value.toLowerCase())).map(p=>{
 const b=document.createElement('button');b.textContent=p.username;if(p.id===other?.id)b.className='on';
-b.onclick=()=>{other=p;$('who').textContent=p.username;$('msgs').replaceChildren();list();load()};return b}))}
+b.onclick=()=>open_(p);return b}))}
 
 async function load(){if(!other)return;const t=++turn;
-const {data,error}=await db.from('messages').select().or(`and(sender.eq.${me.id},recipient.eq.${other.id}),and(sender.eq.${other.id},recipient.eq.${me.id})`).order('id',{ascending:false}).limit(100);
-if(error)return alert(error.message);
-const nodes=await Promise.all(data.reverse().map(async m=>{const d=document.createElement('div');d.className='m'+(m.sender===me.id?' me':'');
+const chat=other.id,key=me.id+chat;let q=db.from('messages').select();
+q=other.group?q.eq('group_id',chat):q.or(`and(sender.eq.${me.id},recipient.eq.${chat}),and(sender.eq.${chat},recipient.eq.${me.id})`);
+let {data,error}=await q.order('id',{ascending:false}).limit(100);
+const c=await db.from('cleared').select('upto').eq('chat_id',chat).maybeSingle();
+if(!error&&c.data)data=data.filter(m=>m.id>c.data.upto);
+if(error){data=saved(key)||[]}else save(key,data);
+data=[...data].reverse().concat((saved('out')||[]).filter(m=>m.sender===me.id&&(m.group_id||m.recipient)===chat));
+const nodes=await Promise.all(data.map(async m=>{const d=document.createElement('div');d.className='m'+(m.sender===me.id?' me':'');
+if(m.group_id&&m.sender!==me.id){const n=document.createElement('b');n.style.display='block';n.textContent=people.find(p=>p.id===m.sender)?.username||'Member';d.append(n)}
 if(m.body)d.append(m.body);
 if(m.file_path){const {data:s}=await db.storage.from('files').createSignedUrl(m.file_path,3600);
 if(s){const a=document.createElement('a');a.href=s.signedUrl;a.target='_blank';a.rel='noopener';a.textContent='📎 '+m.file_name;
-if(/\.(png|jpe?g|gif|webp)$/i.test(m.file_name)){const i=new Image();i.src=s.signedUrl;i.style.maxWidth='100%';a.prepend(i)}d.append(a)}}
-const s=document.createElement('small');s.textContent=new Date(m.created_at).toLocaleString([],{dateStyle:'short',timeStyle:'short'});d.append(s);return d}));
+if(/\.(png|jpe?g|gif|webp)$/i.test(m.file_name)){const i=new Image();i.src=s.signedUrl;i.style.maxWidth='100%';a.prepend(i)}d.append(a)}else d.append('📎 '+m.file_name+' (needs internet)')}
+const s=document.createElement('small');s.textContent=m.waiting?'Waiting for internet':new Date(m.created_at).toLocaleString([],{dateStyle:'short',timeStyle:'short'});d.append(s);
+if(m.sender===me.id){const x=document.createElement('button');x.type='button';x.textContent='Unsend';x.style.cssText='background:none;border:0;color:inherit;padding:2px 0;font-size:12px;text-decoration:underline';x.onclick=()=>unsend(m);d.append(x)}
+return d}));
 if(t!==turn)return;$('msgs').replaceChildren(...nodes);$('msgs').scrollTop=1e9}
 
 $('send').onsubmit=async e=>{e.preventDefault();const to=other,body=$('text').value.trim(),f=$('file').files[0];
 if(!to)return alert('Choose a person first.');if(!body&&!f)return;
+if(!navigator.onLine){if(f)return alert('Files can only be sent when you are online.');
+save('out',[...(saved('out')||[]),{sender:me.id,[to.group?'group_id':'recipient']:to.id,body,waiting:true}]);$('send').reset();return load()}
 $('btn').disabled=true;
 try{let file_path=null;
 if(f){file_path=`${me.id}/${to.id}/${crypto.randomUUID()}-${f.name.replace(/[^\w.-]/g,'_')}`;
 const {error}=await db.storage.from('files').upload(file_path,f);if(error)throw error}
-const {error}=await db.from('messages').insert({sender:me.id,recipient:to.id,body,file_path,file_name:f?.name});if(error)throw error;
+const {error}=await db.from('messages').insert({sender:me.id,[to.group?'group_id':'recipient']:to.id,body,file_path,file_name:f?.name});if(error)throw error;
 $('send').reset();load()}catch(x){alert(x.message)}finally{$('btn').disabled=false}};
+async function unsend(m){if(!confirm('Unsend this message for both of you?'))return;
+if(m.waiting){const q=saved('out')||[],i=q.findIndex(x=>x.recipient===m.recipient&&x.group_id===m.group_id&&x.body===m.body);if(i>-1)q.splice(i,1);save('out',q);return load()}
+if(!navigator.onLine)return alert('Connect to the internet to unsend.');
+const {data,error}=await db.from('messages').delete().eq('id',m.id).select();
+if(error||!data.length)return alert(error?.message||'Could not unsend. Run delete.sql in Supabase first.');
+if(m.file_path){const {error}=await db.storage.from('files').remove([m.file_path]);if(error)alert('Message removed, but the file was not: '+error.message)}
+load()}
+let flushing=false;
+async function flush(){if(flushing||!me||!navigator.onLine)return;flushing=true;
+for(const m of saved('out')||[]){if(m.sender!==me.id)continue;
+const {error}=await db.from('messages').insert({sender:m.sender,recipient:m.recipient,group_id:m.group_id,body:m.body});if(error)break;
+const q=saved('out')||[];q.splice(q.findIndex(x=>x.recipient===m.recipient&&x.group_id===m.group_id&&x.body===m.body),1);save('out',q)}
+flushing=false;load()}
+addEventListener('online',async()=>{const {data}=await db.auth.getSession();if(data.session){await loadPeople();flush()}});
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
+$('clear').onclick=async()=>{if(!confirm('Delete this chat for you only? Others keep their copy.'))return;
+if(!navigator.onLine)return alert('Connect to the internet first.');
+const id=other.id,last=saved(me.id+id)?.[0]?.id;
+if(last){const {error}=await db.from('cleared').upsert({user_id:me.id,chat_id:id,upto:last});if(error)return alert(error.message)}
+save(me.id+id,[]);save('out',(saved('out')||[]).filter(m=>(m.group_id||m.recipient)!==id));close_()};
+async function groupBox(g){if(!navigator.onLine)return alert('Connect to the internet first.');
+editing=g;members=[];
+if(g){const {data,error}=await db.from('group_members').select('user_id').eq('group_id',g.id);if(error)return alert(error.message);members=data.map(x=>x.user_id)}
+const mine=!g||g.owner===me.id;
+$('gtitle').textContent=g?'Group members':'New group';$('gname').value=g?g.name:'';$('gname').disabled=!!g;$('gsave').hidden=!mine;
+$('gdrop').hidden=!g;$('gdrop').textContent=mine?'Delete group for everyone':'Leave group';
+$('gusers').replaceChildren(...people.filter(p=>p.id!==me.id&&(mine||members.includes(p.id))).map(p=>{const l=document.createElement('label'),c=document.createElement('input');l.style.cssText='display:block;padding:6px';c.type='checkbox';c.value=p.id;c.checked=members.includes(p.id);c.disabled=!mine;l.append(c,' '+p.username);return l}));
+$('gbox').showModal()}
+$('newg').onclick=()=>groupBox(null);$('ginfo').onclick=()=>groupBox(other);$('gclose').onclick=()=>$('gbox').close();
+$('gform').onsubmit=async e=>{e.preventDefault();$('gsave').disabled=true;
+try{const picked=[...$('gusers').querySelectorAll('input:checked')].map(c=>c.value);let id=editing?.id;
+if(!id){const name=$('gname').value.trim();if(!name)return;
+const {data,error}=await db.from('groups').insert({name}).select().single();if(error)throw error;id=data.id}
+const add=(editing?picked:[me.id,...picked]).filter(u=>!members.includes(u)),gone=members.filter(u=>u!==me.id&&!picked.includes(u));
+if(add.length){const {error}=await db.from('group_members').insert(add.map(user_id=>({group_id:id,user_id})));if(error)throw error}
+if(gone.length){const {error}=await db.from('group_members').delete().eq('group_id',id).in('user_id',gone);if(error)throw error}
+$('gbox').close();await loadPeople()}catch(x){alert(x.message)}finally{$('gsave').disabled=false}};
+$('gdrop').onclick=async()=>{const mine=editing.owner===me.id;if(!confirm(mine?'Delete this group and its messages for everyone?':'Leave this group?'))return;
+const {error}=mine?await db.from('groups').delete().eq('id',editing.id):await db.from('group_members').delete().eq('group_id',editing.id).eq('user_id',me.id);
+if(error)return alert(error.message);$('gbox').close();close_();await loadPeople()};
+addEventListener('focus',async()=>{if(me&&navigator.onLine){await loadPeople();load()}});
 $('find').oninput=list;
-$('out').onclick=async()=>{await db.auth.signOut();location.reload()};
-db.auth.getSession().then(({data})=>data.session&&start(data.session.user));
+$('out').onclick=async()=>{if(!navigator.onLine)return alert('Connect to the internet to log out.');await db.auth.signOut();
+Object.keys(localStorage).filter(k=>k.startsWith('chatly-')).forEach(k=>localStorage.removeItem(k));location.reload()};
+$('forgot').onclick=async()=>{const email=$('email').value.trim();
+if(!email||!$('email').checkValidity())return $('note').textContent='Type your email above, then tap Forgot password.';
+$('note').textContent='Please wait…';
+const {error}=await db.auth.resetPasswordForEmail(email,{redirectTo:location.origin+location.pathname});
+$('note').textContent=error?error.message:'If an account exists for that email, a reset link is on its way. Check spam too.'};
+$('reset').onsubmit=async e=>{e.preventDefault();$('rnote').textContent='Please wait…';
+const {error}=await db.auth.updateUser({password:$('newpass').value});
+if(error)return $('rnote').textContent=error.message;
+alert('Password changed.');location.replace(location.pathname)};
+if(link.get('error_description'))$('note').textContent=link.get('error_description')+'. Request a new link.';
+db.auth.getSession().then(({data})=>{
+if(recovering){$('form').hidden=true;$('reset').hidden=false;if(!data.session)$('rnote').textContent='This link has expired. Reload the page and request a new one.'}
+else if(data.session)start(data.session.user);
+else if(!navigator.onLine&&saved('user'))start(saved('user'))});
 </script></body></html>
